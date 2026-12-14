@@ -163,3 +163,7 @@ Not yet tested:
   itself, following the published layout of the RISC OS extra field.
 - The new dialogs on screen in Windows (their logic is tested, their looks
   are not).
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). Built with Claude.
