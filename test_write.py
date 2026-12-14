@@ -71,3 +71,52 @@ d.src.close()
 src = adfs.Source(WORK); nrec = adfswrite.undo(src, '/tmp/t/undo.bin'); src.close()
 d5 = adfs.open_disc(WORK)
 ok(bytes(d5.map) == orig_map and d5.read_object(d5.root, 2048) == orig_root and d5.check() == [], 'undo file (%d sectors) restores the original map and root directory' % nrec)
+
+# 9. small files share fragments, the way RISC OS lays them out
+import collections
+P = '/tmp/t/share.img'
+if os.path.exists(P): os.remove(P)
+open(P, 'wb').truncate(523837440)
+src = adfs.Source(P); src.open_for_write(); adfswrite.format_source(src, 523837440, 'IDE4'); src.close()
+d = adfs.open_disc(P)
+w = adfswrite.Writer(d, '/tmp/t/share.undo')
+b = w.make_dir(d.root, '!Boot'); errs = []
+for c in sorted(os.listdir('/tmp/t/x1/!Boot')): w.import_host(b, os.path.join('/tmp/t/x1/!Boot', c), errors=errs)
+d = adfs.open_disc(P)
+es = [e for e in d.walk() if not (e.length == 0 and e.addr == 1)]
+files = [e for e in es if not e.is_dir]
+shared = [e for e in files if e.addr & 0xFF]
+ok(not errs and d.check() == [] and len(files) == 262, 'boot structure (262 files) written with sharing, disc checks clean')
+ok(len(shared) > 200 and all(e.length > 120 * 512 for e in files if not e.addr & 0xFF),
+   '%d of %d files share a fragment; only files over 61,440 bytes have their own' % (len(shared), len(files)))
+# no two objects overlap, every sharer lies inside its fragment, and sharers are a directory and its own files
+spans = collections.defaultdict(list)
+for e in es:
+    if e.addr & 0xFF:
+        n = -(-(2048 if e.is_dir else e.length) // 512)
+        spans[e.addr >> 8].append(((e.addr & 0xFF) - 1, n, e.path, e.is_dir))
+good = True
+for fid, l in spans.items():
+    l.sort(); size = sum(f[2] for f in d.fragments[fid]) // 512
+    good &= all(a[0] + a[1] <= b_[0] for a, b_ in zip(l, l[1:])) and l[-1][0] + l[-1][1] <= size
+    parents = {p.rsplit('.', 1)[0] if '.' in p else '$' for _, _, p, isd in l if not isd}
+    good &= len(parents) <= 1 and all(p in parents or not parents for _, _, p, isd in l if isd)
+ok(good, 'shared objects never overlap, stay inside their fragment, and belong to one directory')
+src_files = {}
+for r, _, fs in os.walk('/tmp/t/x1/!Boot'):
+    for f in fs: src_files[os.path.join(r, f)] = open(os.path.join(r, f), 'rb').read()
+shutil.rmtree('/tmp/t/share_out', True); d.extract(d.root_dir(), '/tmp/t/share_out')
+back = {}
+for r, _, fs in os.walk('/tmp/t/share_out/!Boot'):
+    for f in fs: back[os.path.join(r, f).replace('/tmp/t/share_out', '/tmp/t/x1')] = open(os.path.join(r, f), 'rb').read()
+ok(back == src_files, 'every file reads back identical')
+# delete and replace among sharers
+w = adfswrite.Writer(d, '/tmp/t/share.undo2')
+ba = [e for e in d.root_dir() if e.name == '!Boot'][0].addr
+w.delete(ba, '!Help'); w.add_file(ba, 'New1', b'n' * 700); w.add_file(ba, '!Run', b'r' * 5000, replace=True)
+w.delete(ba, 'Utils', force=True)
+d = adfs.open_disc(P)
+got = {e.name: e for e in d.read_dir(ba)}
+ok(d.check() == [] and d.read_file(got['New1']) == b'n' * 700 and d.read_file(got['!Run']) == b'r' * 5000
+   and d.read_file(got['!Boot']) == src_files['/tmp/t/x1/!Boot/!Boot,feb'] and 'Utils' not in got,
+   'delete, add and replace among sharers leave the neighbours intact and the disc clean')

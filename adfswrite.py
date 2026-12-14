@@ -30,6 +30,9 @@ EXT_TYPES = {'txt': 0xFFF, 'zip': 0xA91, 'jpg': 0xC85, 'jpeg': 0xC85, 'png': 0xB
              'bmp': 0x69C, 'ps': 0xFF5}
 
 
+SHARE_MAX = 120        # sectors: files up to 61,440 bytes may share a fragment
+
+
 class Exists(ADFSError):
     pass
 
@@ -99,6 +102,7 @@ class Writer:
         self.undo_path = undo_path
         self.saved = set()
         self.users = None
+        self.spans = None
         self.changes = 0
         disc.src.open_for_write()
         with open(undo_path, 'wb') as f:
@@ -334,14 +338,66 @@ class Writer:
     def _count_users(self):
         if self.users is None:
             users = collections.Counter()
+            spans = collections.defaultdict(dict)    # object id -> {first sector: sectors} of its sharers
             users[self.disc.root >> 8] += 1
             for e in self.disc.walk():
                 if not (e.length == 0 and e.addr == 1):
                     users[e.addr >> 8] += 1
+                    if e.addr & 0xFF:
+                        spans[e.addr >> 8][(e.addr & 0xFF) - 1] = self._sectors(
+                            NEW_DIR_SIZE if e.is_dir else e.length)
             if self.disc.warnings:
                 raise ADFSError('Could not read the whole disc: ' + self.disc.warnings[-1])
-            self.users = users
+            self.users, self.spans = users, spans
         return self.users
+
+    @staticmethod
+    def _sectors(nbytes):
+        return max(1, -(-nbytes // SECTOR))
+
+    def _share(self, dir_addr, raws, data):
+        """Put a small file in spare room of a fragment that this directory or
+        one of its files already owns, as RISC OS does. Returns the indirect
+        address, or None if nothing has room.
+
+        A file with a fragment of its own (address offset 0) makes FileCore
+        search the map to measure it each time it is opened; a sharer does not."""
+        need = self._sectors(len(data))
+        if need > SHARE_MAX:
+            return None
+        self._count_users()
+        d = self.disc
+        ids = []
+        if dir_addr & 0xFF and (dir_addr >> 8) > 2:
+            ids.append(dir_addr >> 8)
+        for r in raws:
+            a = int.from_bytes(r[22:25], 'little')
+            if r[25] & 0x08:
+                continue                 # a subdirectory's fragment is for its own files
+            if a & 0xFF and (a >> 8) > 2 and (a >> 8) not in ids and (a >> 8) in self.spans:
+                ids.append(a >> 8)
+        for fid in ids:
+            used = self.spans.get(fid)
+            if not used:
+                continue                 # a directory's own fragment is always in spans; be strict
+            room = min(sum(f[2] for f in d.fragments[fid]) // SECTOR, 255)
+            at = 0
+            for start in sorted(used):
+                if start - at >= need:
+                    break
+                at = max(at, start + used[start])
+            if at + need > room or at > 254:
+                continue
+            addr = (fid << 8) | (at + 1)
+            padded = bytes(data) + b'\0' * (-len(data) % SECTOR)
+            pos = 0
+            for off, n in d.locate(addr, len(padded)):
+                d.src.write(off, padded[pos:pos + n])     # spare room in its own fragment: no undo needed
+                pos += n
+            used[at] = need
+            self.users[fid] += 1
+            return addr
+        return None
 
     def _subtree(self, entry):
         """Indirect addresses of an entry and everything under it."""
@@ -358,8 +414,11 @@ class Writer:
         for a in addrs:
             fid = a >> 8
             users[fid] -= 1
+            if a & 0xFF:
+                self.spans.get(fid, {}).pop((a & 0xFF) - 1, None)
             if users[fid] <= 0 and fid > 2:
                 del users[fid]
+                self.spans.pop(fid, None)
                 dirty |= self._free(zones, fid)
         if dirty:
             self._commit_map(zones, dirty)
@@ -399,9 +458,14 @@ class Writer:
         if existing is not None:
             self._count_users()          # before anything changes
         if len(data):
-            fid = self._store(data)
-            addr = fid << 8
-            if self.users is not None:
+            addr = self._share(dir_addr, raws, data)
+            if addr is None:
+                self._count_users()
+                fid = self._store(data)
+                small = self._sectors(len(data)) <= SHARE_MAX
+                addr = (fid << 8) | (1 if small else 0)   # small: at the start of a fragment others can join
+                if small:
+                    self.spans[fid][0] = self._sectors(len(data))
                 self.users[fid] += 1
         else:
             addr = 1
@@ -431,10 +495,11 @@ class Writer:
         new_dir[2032:2042] = nb[:10].ljust(10, b'\0')
         new_dir[2043:2047] = b'Nick'
         new_dir[2047] = dir_check(new_dir)
+        self._count_users()
         fid = self._store(new_dir)
         addr = (fid << 8) | 1
-        if self.users is not None:
-            self.users[fid] += 1
+        self.users[fid] += 1
+        self.spans[fid][0] = self._sectors(NEW_DIR_SIZE)
         load, exe = typed(0xFFD)
         new = self._dir_build(old, raws + [self._raw_entry(name, load, exe, NEW_DIR_SIZE, addr, 0x08)])
         self._dir_write(dir_addr, new)

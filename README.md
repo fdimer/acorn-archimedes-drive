@@ -55,9 +55,12 @@ copying onto it:
   the same time. Too-long names inside a folder you add are reported and
   skipped; rename those on the PC first.
 - **77 entries per directory.**
-- **Each new file takes at least 32 KB** on this disc. RISC OS packs small
-  files together; ArcDrive gives each file its own space, which is always
-  valid but uses more room. A few hundred small files cost a few MB.
+- **Small files are packed together**, as RISC OS does it: a file of up to
+  61,440 bytes goes into spare room in the space its directory, or another
+  small file in the same directory, already has. Larger files get space of
+  their own (at least 32 KB on this disc). The packing matters for speed on
+  the Archimedes, not only for room: a disc where every small file has its
+  own space is valid but slow to open files on.
 - Not allowed in names: space `$ & % @ \ ^ : . # * " |`.
 
 ## How it keeps the disc safe
