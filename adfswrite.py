@@ -456,14 +456,17 @@ class Writer:
         self._release(addrs)
         self.changes += 1
 
-    def import_host(self, dir_addr, host_path, replace=False, errors=None, progress=None):
+    def import_host(self, dir_addr, host_path, replace=False, errors=None, progress=None,
+                    name=None):
         """Copy a PC file or folder (and everything in it) into a directory.
+        name: a name to use in place of its PC name, read the same way
+        (so "SparkFS,ff8" gives the name SparkFS and the type FF8).
         Returns (files, bytes)."""
         files = total = 0
         base = os.path.basename(host_path.rstrip('/\\'))
         try:
             is_dir = os.path.isdir(host_path)
-            name, load, exe = from_host_name(base, is_dir, os.path.getmtime(host_path))
+            name, load, exe = from_host_name(name or base, is_dir, os.path.getmtime(host_path))
             if is_dir:
                 check_name(name)
                 _, raws = self._dir_raw(dir_addr)

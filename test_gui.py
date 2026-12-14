@@ -24,6 +24,8 @@ class Tree:
             self.kids[self.par[i]].remove(i); del self.kids[i]
     def parent(self, i): return self.par[i]
     def selection(self): return tuple(self.sel)
+    def selection_remove(self, items): self.sel = [i for i in self.sel if i not in items]
+    def identify_row(self, y): return '' if y > 1000 else (self.sel[0] if self.sel else '')
     def focus(self): return self.sel[0] if self.sel else ''
     def find(self, name): return [i for i, t in self.text.items() if t == name and i in self.kids][0]
 tk = types.ModuleType('tkinter'); ttk = types.ModuleType('tkinter.ttk')
@@ -128,3 +130,17 @@ answers[:] = [('askopenfilename', '/tmp/t/plain.zip'), ('askokcancel', True), ('
 app.tree.sel = []; app.add_zip()
 got = {e.path: e.filetype for e in app.disc.walk() if not e.path.startswith('!Boot')}
 ok(got == {'docs': 0xFFD, 'docs.readme/txt': 0xFFF, 'docs.Prog': 0xFFB, 'top/dat': 0xFFD}, 'plain zip unpacked with types from endings and extensions, after a warning')
+# a PC name too long for RISC OS: ArcDrive asks for another, keeps the type from the ending
+open('/tmp/t/gin/spark_s.bin', 'wb').write(b'abc'); open('/tmp/t/gin/toolongname,ff8', 'wb').write(b'xyz')
+answers[:] = [('askopenfilenames', ('/tmp/t/gin/spark_s.bin', '/tmp/t/gin/toolongname,ff8', '/tmp/t/gin/hello.txt')),
+              ('askstring', 'also much too long'), ('askstring', 'SparkFS,ff8'), ('askstring', None)]
+app.tree.sel = []; app.add_files()
+got = {e.name: e.filetype for e in app.disc.root_dir()}
+ok(answers == [] and got.get('SparkFS') == 0xFF8 and got.get('hello/txt') == 0xFFF and 'toolongnam' not in got
+   and app.disc.check() == [], 'too-long name: asks again until it fits and takes a type, Cancel leaves that file out, the rest are added')
+# the destination line, and choosing the top level again
+app.tree.sel = [app.tree.find('docs')]; app.show_target()
+inside = app.where.get()
+app.on_click(types.SimpleNamespace(y=5000))
+ok('$.docs' in inside and app.tree.sel == [] and app.where.get().rstrip().endswith('$'), 'destination line follows the selection; a click on empty space chooses $')
+

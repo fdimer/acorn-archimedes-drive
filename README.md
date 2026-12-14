@@ -22,7 +22,7 @@ Needs Python 3 with tkinter (included in the standard Windows Python).
 | Copy selected to PC / Copy whole disc to PC | Copies files off the disc. Never changes the disc. |
 | Check disc | Checks the disc's map, its checksums and every directory. Never changes the disc. |
 | Back up disc | Saves the whole RISC OS disc as an image file. |
-| Add files / Add folder | Copies PC files into the selected directory (the top level if nothing is selected). |
+| Add files / Add folder | Copies PC files into the selected directory (the top level if nothing is selected). A line under the buttons says where new things will go; click the empty space below the list, or press Esc, to choose the top level again. |
 | New directory | Makes a directory in the selected directory. |
 | Delete | Deletes the selected files and directories (directories with everything in them). |
 | Add zip | Unpacks a zip archive into the selected directory, keeping RISC OS file types (see Zip archives). |
@@ -49,8 +49,11 @@ copying onto it:
 
 ## Limits when adding files
 
-- **Names are at most 10 characters** (this disc format's limit). Longer names
-  are reported and skipped; rename them on the PC first.
+- **Names are at most 10 characters** (this disc format's limit). For a file or
+  folder you pick whose name is too long, ArcDrive asks for a shorter one; end
+  it with a comma and a type (`SparkFS,ff8`) to set the RISC OS file type at
+  the same time. Too-long names inside a folder you add are reported and
+  skipped; rename those on the PC first.
 - **77 entries per directory.**
 - **Each new file takes at least 32 KB** on this disc. RISC OS packs small
   files together; ArcDrive gives each file its own space, which is always

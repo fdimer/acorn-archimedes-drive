@@ -70,6 +70,8 @@ class App:
         bar.pack(fill='x')
         bar2 = ttk.Frame(root, padding=(6, 2, 6, 6))
         bar2.pack(fill='x')
+        bar3 = ttk.Frame(root, padding=(6, 0, 6, 4))
+        bar3.pack(fill='x')
         self.buttons = []
 
         def button(parent, text, command, always=False):
@@ -97,6 +99,8 @@ class App:
         self.undo_btn = ttk.Button(bar2, text='Undo all changes', command=self.undo, state='disabled')
         self.undo_btn.pack(side='left', padx=(0, 6))
         button(bar2, 'Boot disc setup...', self.boot_setup)
+        self.where = tk.StringVar(value='')
+        ttk.Label(bar3, textvariable=self.where, anchor='w').pack(side='left')
 
         cols = ('type', 'size', 'date', 'attr')
         self.tree = ttk.Treeview(root, columns=cols, selectmode='extended')
@@ -111,6 +115,9 @@ class App:
         scroll.pack(side='right', fill='y')
         self.tree.pack(fill='both', expand=True)
         self.tree.bind('<<TreeviewOpen>>', self.on_open)
+        self.tree.bind('<<TreeviewSelect>>', lambda e: self.show_target())
+        self.tree.bind('<Button-1>', self.on_click, add='+')
+        self.tree.bind('<Escape>', lambda e: self.select_root())
 
         self.bar = ttk.Progressbar(root, mode='determinate', maximum=100)
         self.bar.pack(fill='x', padx=6)
@@ -180,6 +187,8 @@ class App:
         if self.unlock:
             self.unlock()
         self.disc = self.writer = self.unlock = None
+        if getattr(self, 'where', None):
+            self.where.set('')
 
     # ---- opening
     def pick_file(self):
@@ -233,6 +242,7 @@ class App:
         self.reload_tree()
         self.root.title('ArcDrive - %s' % disc.name)
         self.enable(True)
+        self.show_target()
         self.show_space(' '.join(disc.warnings))
 
     def reload_tree(self):
@@ -399,6 +409,64 @@ class App:
         e = self.entries[item]
         return item, e.addr, '$.' + e.path
 
+    def show_target(self):
+        """Say where new things will go, so it is never a surprise."""
+        if not self.disc:
+            self.where.set('')
+            return
+        where = self.target()[2]
+        hint = ('' if where == '$' else
+                '   (click the empty space below the list, or press Esc, to choose the top level, $)')
+        self.where.set('New files and directories go into:  %s%s' % (where, hint))
+
+    def select_root(self):
+        self.tree.selection_remove(self.tree.selection())
+        self.show_target()
+
+    def on_click(self, event):
+        if not self.tree.identify_row(event.y):     # a click below the last row
+            self.select_root()
+
+    def fit_names(self, paths):
+        """Check the RISC OS name each PC file or folder would get, and ask for
+        another where it will not do. Returns ({path: replacement PC-style name
+        or None}, {path: RISC OS name}, paths to add)."""
+        given, names, keep = {}, {}, []
+        for p in paths:
+            is_dir = os.path.isdir(p)
+            base = os.path.basename(p.rstrip('/\\'))
+            typed = None
+            while True:
+                name = adfswrite.from_host_name(typed or base, is_dir)[0]
+                try:
+                    adfswrite.check_name(name)
+                    break
+                except adfs.ADFSError as err:
+                    typed = simpledialog.askstring(
+                        'ArcDrive', '%s\n\nRISC OS names on this disc are at most 10 characters, '
+                        'with no spaces.\n\nName to give "%s" on the disc.\nTo set its RISC OS file '
+                        'type too, end the name with a comma and the type, for example  SparkFS,ff8\n'
+                        '(Cancel leaves this one out.)' % (err, base),
+                        initialvalue=name.replace(' ', '_')[:10])
+                    if typed is None:
+                        break
+                    typed = typed.strip() or None
+                    if typed is None:
+                        typed = ' '
+            if typed is None and name is not None and not self._name_ok(name):
+                continue
+            given[p], names[p] = typed, name
+            keep.append(p)
+        return given, names, keep
+
+    @staticmethod
+    def _name_ok(name):
+        try:
+            adfswrite.check_name(name)
+            return True
+        except adfs.ADFSError:
+            return False
+
     def add_files(self):
         item, addr, where = self.target()
         paths = filedialog.askopenfilenames(title='Add files to %s' % where)
@@ -417,8 +485,10 @@ class App:
         except adfs.ADFSError as err:
             messagebox.showerror('ArcDrive', str(err))
             return
-        clash = [p for p in paths if adfswrite.from_host_name(
-            os.path.basename(p), os.path.isdir(p))[0].lower() in names]
+        given, fitted, paths = self.fit_names(paths)
+        if not paths:
+            return
+        clash = [p for p in paths if fitted[p].lower() in names]
         replace = False
         if clash:
             answer = messagebox.askyesnocancel(
@@ -441,7 +511,7 @@ class App:
         def work():
             files = total = 0
             for p in paths:
-                f, b = writer.import_host(addr, p, replace, errors, each)
+                f, b = writer.import_host(addr, p, replace, errors, each, name=given[p])
                 files += f
                 total += b
             return files, total
