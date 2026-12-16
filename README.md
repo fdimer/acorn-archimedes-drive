@@ -49,11 +49,12 @@ copying onto it:
 
 ## Limits when adding files
 
-- **Names are at most 10 characters** (this disc format's limit). For a file or
-  folder you pick whose name is too long, ArcDrive asks for a shorter one; end
-  it with a comma and a type (`SparkFS,ff8`) to set the RISC OS file type at
-  the same time. Too-long names inside a folder you add are reported and
-  skipped; rename those on the PC first.
+- **Names are at most 10 characters** (this disc format's limit). When
+  something you add has a name that is too long, or has characters RISC OS
+  does not allow, ArcDrive offers to shorten the names automatically (see
+  Long names below) or to let you type a name for each thing you picked; when
+  typing, end a name with a comma and a type (`SparkFS,ff8`) to set the RISC OS
+  file type at the same time.
 - **77 entries per directory.**
 - **Small files are packed together**, as RISC OS does it: a file of up to
   61,440 bytes goes into spare room in the space its directory, or another
@@ -152,6 +153,32 @@ Hard discs: FileCore "new map" discs with 10-character names (E format), which
 is what RISC OS 3 hard discs use, read and write. Floppy images as above, read
 only. Not yet: long-filename (E+/F+) discs and old-map hard discs.
 
+## Long names
+
+RISC OS on these discs allows 10 characters in a name. Cutting PC names to 10
+characters would make different files collide (`chapter one draft.txt` and
+`chapter one final.txt` would both be `chapter/on`), so ArcDrive does not cut
+them. A name that will not do becomes its first letter, an underscore and a
+number: `b_1`, `b_2` and so on, numbered separately in each directory and
+never reusing a name already there. The file type is kept (from the `,xxx`
+ending or the extension). Names that already fit are left as they are.
+
+The original names are not lost: a text file called `LongNames` is written in
+the directory you added the files to, with one line for each shortened name:
+its path below that directory, a tab, and the original PC name. Adding the
+same files again reads that list first, so each keeps the short name it had.
+This applies to "Add files", "Add folder" and "Add zip" (for the names inside
+the archive).
+
+## Archives and floppy images inside a folder
+
+When the files or folders you add include zip archives or floppy images
+(`.adf`, `.adl`, `.img`, `.dsk` that hold a disc ArcDrive can read), ArcDrive
+says how many it found and offers to unpack each into a directory of its own,
+named after the file (`Games.zip` becomes a directory `Games`, in the place
+the zip had in the folder). RISC OS file types inside a zip are kept. Answer
+No to copy them as ordinary files instead.
+
 ## Status
 
 Tested on a copy of the IDE4 disc (A3000, Watford IDE interface) and on the
@@ -176,12 +203,24 @@ real card:
   delete, copy out, check, undo) run with stand-in dialogs.
   It also builds a typed zip of the disc's own !Boot and checks that boot
   setup from the zip gives the same files, types and contents as from a folder.
+- `test_names.py`: names that collide when cut become `b_1` and `b_2`; types
+  are kept; the `LongNames` list is complete; adding the same folder twice
+  gives the same names; a zip and a floppy image inside a folder are unpacked
+  into their own directories.
+- `test_parts.py`: the second disc on a large card (formatting, adding and
+  reading files, the first disc left untouched).
+- **A disc formatted by ArcDrive, on the real machine:** the second part of a
+  1 GB card, formatted and filled by ArcDrive, was read on the A3000 as drive
+  `:5`; files opened and `*CheckMap` reported the map good.
 
 Not yet tested:
 
-- **A disc formatted by ArcDrive, on the real Archimedes.** Format an image or
-  a spare card first, and run `*CheckMap` on the machine, before formatting a
-  card you care about.
+- **A first disc (drive `:4`) formatted by ArcDrive, on the real Archimedes.**
+  Only a second part has been tried there. Format an image or a spare card
+  first, and run `*CheckMap` on the machine, before formatting a card you
+  care about.
+- **Automatic short names and unpacking, on the real machine** and with real
+  downloaded archives.
 - **Real floppy images with files on them.** The floppy tests use blank
   images filled in by ArcDrive itself or by hand, so real S/M/L/D images are
   the least proven.

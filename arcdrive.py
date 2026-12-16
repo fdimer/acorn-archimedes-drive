@@ -513,7 +513,41 @@ class App:
         except adfs.ADFSError as err:
             messagebox.showerror('ArcDrive', str(err))
             return
-        given, fitted, paths = self.fit_names(paths)
+        # archives and floppy images: unpack each into a directory of its own?
+        zips, floppies = adfswrite.find_expandable(paths)
+        expand = False
+        if zips or floppies:
+            found = ' and '.join(x for x in (
+                '%d zip archive%s' % (len(zips), '' if len(zips) == 1 else 's') if zips else '',
+                '%d floppy image%s' % (len(floppies), '' if len(floppies) == 1 else 's') if floppies else '') if x)
+            first = os.path.basename((zips + floppies)[0])
+            answer = messagebox.askyesnocancel(
+                'ArcDrive', 'There %s %s here (for example "%s").\n\nUnpack each into a directory '
+                'of its own, named after it?\n\nYes = unpack them, No = copy them as they are.'
+                % ('is' if len(zips) + len(floppies) == 1 else 'are', found, first))
+            if answer is None:
+                return
+            expand = answer
+        # names RISC OS cannot use: number them, or let the user type the top-level ones
+        auto = True
+        bad = adfswrite.long_names(paths)
+        if bad:
+            answer = messagebox.askyesnocancel(
+                'ArcDrive', '%d name%s here will not do on a RISC OS disc (more than 10 characters, '
+                'or characters it does not allow).\n\nShorten them automatically? Each becomes its '
+                'first letter and a number (for example b_1), and a text file called %s, listing '
+                'the original names, is put in %s.\n\nYes = shorten automatically, No = let me type '
+                'the names of the ones I picked (names inside folders are still shortened).'
+                % (bad, '' if bad == 1 else 's', adfswrite.LOG_NAME, where))
+            if answer is None:
+                return
+            auto = answer
+        if auto:
+            given = {p: None for p in paths}
+            fitted = {p: adfswrite.from_host_name(os.path.basename(p.rstrip('/\\')), os.path.isdir(p))[0]
+                      for p in paths}
+        else:
+            given, fitted, paths = self.fit_names(paths)
         if not paths:
             return
         clash = [p for p in paths if fitted[p].lower() in names]
@@ -531,6 +565,7 @@ class App:
             return
         errors = []
         count = [0]
+        short = adfswrite.Names(writer, addr)
 
         def each(name):
             count[0] += 1
@@ -539,9 +574,11 @@ class App:
         def work():
             files = total = 0
             for p in paths:
-                f, b = writer.import_host(addr, p, replace, errors, each, name=given[p])
+                f, b = writer.import_host(addr, p, replace, errors, each, name=given[p],
+                                          names=short, expand=expand)
                 files += f
                 total += b
+            short.save()
             return files, total
 
         def done(result):
@@ -554,7 +591,12 @@ class App:
                 errors[:] = [e for e in errors if 'is already on the disc' not in e]
                 if kept:
                     errors.append('(%d files already on the disc were left alone)' % kept)
-            self.report('Added %d files, %.1f MB, to %s' % (result[0], result[1] / 2**20, where), errors)
+            note = ''
+            if short.count:
+                note = '\n\n%d name%s shortened. The original names are listed in %s in %s.' % (
+                    short.count, ' was' if short.count == 1 else 's were', adfswrite.LOG_NAME, where)
+            self.report('Added %d files, %.1f MB, to %s%s' % (result[0], result[1] / 2**20, where, note),
+                        errors)
 
         self.run(work, done, 'Adding...')
 
@@ -666,11 +708,21 @@ class App:
             if isinstance(result, Exception):
                 messagebox.showerror('ArcDrive', 'Stopped: %s' % result)
                 return
-            self.report('Unpacked %d files, %.1f MB, into %s' % (result[0], result[1] / 2**20, where),
+            note = ''
+            if short.count:
+                note = '\n\n%d name%s shortened. The original names are listed in %s in %s.' % (
+                    short.count, ' was' if short.count == 1 else 's were', adfswrite.LOG_NAME, where)
+            self.report('Unpacked %d files, %.1f MB, into %s%s' % (result[0], result[1] / 2**20, where, note),
                         errors)
 
-        self.run(lambda: adfswrite.import_zip(writer, addr, path, '', False, errors, each), done,
-                 'Unpacking...')
+        short = adfswrite.Names(writer, addr)
+
+        def work():
+            result = adfswrite.import_zip(writer, addr, path, '', False, errors, each, short)
+            short.save()
+            return result
+
+        self.run(work, done, 'Unpacking...')
 
     # ---- floppy images
     def add_floppy(self):

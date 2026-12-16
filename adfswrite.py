@@ -83,6 +83,139 @@ def from_host_name(host, is_dir, mtime=None):
     return name, load, exe
 
 
+LOG_NAME = 'LongNames'
+EXPAND_MAX = 2 * 2**20          # a floppy image is at most 1.6 MB
+FLOPPY_EXTS = ('.adf', '.adl', '.img', '.dsk')
+
+
+class Names:
+    """Short names for things whose PC names will not do on a RISC OS disc.
+
+    A name that is too long or has characters RISC OS does not allow becomes
+    its first usable letter, an underscore and a number (b_1, b_2 ...), unique
+    in its directory. The original names are kept in a text file, LongNames,
+    in the directory the files were added to; adding the same things again
+    gives them the same short names."""
+
+    def __init__(self, writer, top_addr):
+        self.writer, self.top = writer, top_addr
+        self.new = {}            # path below the top directory -> original name (this run)
+        self.old = {}            # the same, from a LongNames file already there
+        self.taken = {}          # directory address -> lower-case names in use
+        try:
+            _, raws = writer._dir_raw(top_addr)
+            raw = writer._find(raws, LOG_NAME)
+            if raw is not None and not raw[25] & 0x08:
+                text = writer.disc.read_object(int.from_bytes(raw[22:25], 'little'),
+                                               int.from_bytes(raw[18:22], 'little'))
+                for line in bytes(text).decode('latin-1').splitlines():
+                    if '\t' in line and not line.startswith('|'):
+                        ro, orig = line.split('\t', 1)
+                        self.old[ro.strip()] = orig.strip()
+        except ADFSError:
+            pass
+
+    def _in_dir(self, addr):
+        if addr not in self.taken:
+            _, raws = self.writer._dir_raw(addr)
+            self.taken[addr] = {_name_key(r).decode('latin-1').lower() for r in raws}
+        return self.taken[addr]
+
+    def fit(self, dir_addr, where, name, original):
+        """The name to use in the directory at dir_addr (whose path below the
+        top directory is `where`) for something called `name` (PC name `original`)."""
+        try:
+            check_name(name)
+            self._in_dir(dir_addr).add(name.lower())
+            return name
+        except ADFSError:
+            pass
+        prefix = where + '.' if where else ''
+        for known in (self.new, self.old):
+            for ro, orig in known.items():
+                if orig == original and ro.startswith(prefix) and '.' not in ro[len(prefix):]:
+                    self.new[ro] = original
+                    return ro[len(prefix):]
+        first = next((c for c in name if c not in BAD_NAME_CHARS and 32 < ord(c) < 127), 'x')
+        used = self._in_dir(dir_addr)
+        n = 1
+        while ('%s_%d' % (first, n)).lower() in used or prefix + '%s_%d' % (first, n) in self.old:
+            n += 1
+        short = '%s_%d' % (first, n)
+        used.add(short.lower())
+        self.new[prefix + short] = original
+        return short
+
+    @property
+    def count(self):
+        return len(self.new)
+
+    def save(self):
+        """Write LongNames into the top directory, if anything was renamed."""
+        if not self.new:
+            return
+        both = dict(self.old)
+        both.update(self.new)
+        lines = ['| Names shortened by ArcDrive: name on this disc (below this directory), then the original name.']
+        lines += ['%s\t%s' % (ro, both[ro]) for ro in sorted(both, key=str.lower)]
+        data = ('\n'.join(lines) + '\n').encode('latin-1', 'replace')
+        load, exe = typed(0xFFF)
+        self.writer.add_file(self.top, LOG_NAME, data, load, exe, replace=True)
+
+
+def can_expand(host_path):
+    """'zip' or 'floppy' if this PC file is an archive or floppy image that can
+    be unpacked into a directory of its own; otherwise None."""
+    import zipfile
+    low = host_path.lower()
+    try:
+        if low.endswith('.zip') and zipfile.is_zipfile(host_path):
+            return 'zip'
+        if low.endswith(FLOPPY_EXTS) and 0 < os.path.getsize(host_path) <= EXPAND_MAX:
+            import adfs
+            disc = adfs.open_disc(host_path)
+            disc.src.close()
+            return 'floppy'
+    except (ADFSError, OSError):
+        pass
+    return None
+
+
+def find_expandable(paths):
+    """(zips, floppy images) among these PC files and inside these folders."""
+    zips, floppies = [], []
+    def look(p):
+        kind = can_expand(p)
+        if kind:
+            (zips if kind == 'zip' else floppies).append(p)
+    for p in paths:
+        if os.path.isdir(p):
+            for folder, _, names in os.walk(p):
+                for n in sorted(names):
+                    look(os.path.join(folder, n))
+        else:
+            look(p)
+    return zips, floppies
+
+
+def long_names(paths):
+    """How many of these PC files and folders (and what is inside the folders)
+    have names that will not do on a RISC OS disc."""
+    n = 0
+    def bad(base, is_dir):
+        try:
+            check_name(from_host_name(base, is_dir)[0])
+            return 0
+        except ADFSError:
+            return 1
+    for p in paths:
+        n += bad(os.path.basename(p.rstrip('/\\')), os.path.isdir(p))
+        if os.path.isdir(p):
+            for folder, dirs, names in os.walk(p):
+                n += sum(bad(d, True) for d in dirs) + sum(bad(f, False) for f in names)
+    return n
+
+
 def _name_key(raw_entry):
     name = bytes(raw_entry[:10]).split(b'\r')[0].split(b'\0')[0]
     return name.upper()
@@ -521,29 +654,56 @@ class Writer:
         self._release(addrs)
         self.changes += 1
 
+    def subdir(self, dir_addr, name, what='a folder on the PC'):
+        """The address of the directory `name` in a directory, made if it is not there."""
+        check_name(name)
+        _, raws = self._dir_raw(dir_addr)
+        raw = self._find(raws, name)
+        if raw is None:
+            return self.make_dir(dir_addr, name)
+        if raw[25] & 0x08:
+            return int.from_bytes(raw[22:25], 'little')
+        raise ADFSError('"%s" is a file on the disc, but %s.' % (name, what))
+
     def import_host(self, dir_addr, host_path, replace=False, errors=None, progress=None,
-                    name=None):
+                    name=None, names=None, where='', expand=False):
         """Copy a PC file or folder (and everything in it) into a directory.
         name: a name to use in place of its PC name, read the same way
         (so "SparkFS,ff8" gives the name SparkFS and the type FF8).
+        names: a Names object; names that will not do are then shortened and
+        remembered instead of being refused. where: the directory's path below
+        the one the Names object belongs to.
+        expand: unpack zip archives and floppy images into directories of their own.
         Returns (files, bytes)."""
         files = total = 0
         base = os.path.basename(host_path.rstrip('/\\'))
         try:
             is_dir = os.path.isdir(host_path)
+            kind = can_expand(host_path) if expand and not is_dir and not name else None
+            if kind:
+                stem = os.path.splitext(base)[0]
+                dname = from_host_name(stem, True)[0]
+                if names:
+                    dname = names.fit(dir_addr, where, dname, base)
+                sub = self.subdir(dir_addr, dname, 'an archive or floppy image on the PC')
+                inner = where + '.' + dname if where else dname
+                if kind == 'zip':
+                    return import_zip(self, sub, host_path, '', replace, errors, progress, names, inner)
+                import adfs
+                floppy = adfs.open_disc(host_path)
+                try:
+                    return import_entries(self, sub, floppy, floppy.root_dir(), replace, errors, progress)
+                finally:
+                    floppy.src.close()
             name, load, exe = from_host_name(name or base, is_dir, os.path.getmtime(host_path))
+            if names:
+                name = names.fit(dir_addr, where, name, base)
             if is_dir:
-                check_name(name)
-                _, raws = self._dir_raw(dir_addr)
-                raw = self._find(raws, name)
-                if raw is None:
-                    sub = self.make_dir(dir_addr, name)
-                elif raw[25] & 0x08:
-                    sub = int.from_bytes(raw[22:25], 'little')
-                else:
-                    raise ADFSError('"%s" is a file on the disc, but a folder on the PC.' % name)
+                sub = self.subdir(dir_addr, name)
+                inner = where + '.' + name if where else name
                 for child in sorted(os.listdir(host_path)):
-                    f, b = self.import_host(sub, os.path.join(host_path, child), replace, errors, progress)
+                    f, b = self.import_host(sub, os.path.join(host_path, child), replace, errors, progress,
+                                            names=names, where=inner, expand=expand)
                     files += f
                     total += b
             else:
@@ -645,29 +805,26 @@ def zip_has_types(zip_path):
         return any(_zip_riscos(i) for i in zf.infolist())
 
 
-def import_zip(writer, dir_addr, zip_path, prefix='', replace=False, errors=None, progress=None):
+def import_zip(writer, dir_addr, zip_path, prefix='', replace=False, errors=None, progress=None,
+               names=None, where=''):
     """Copy the contents of a zip archive (or of the directory `prefix` inside
-    it) into a directory, keeping RISC OS file types. Returns (files, bytes)."""
+    it) into a directory, keeping RISC OS file types. names, where: as for
+    Writer.import_host. Returns (files, bytes)."""
     import zipfile
     files = total = 0
-    dirs = {(): dir_addr}
+    dirs = {(): (dir_addr, where)}
 
     def get_dir(parts):
+        """(address, path below the Names directory) for these (name, original) pairs."""
         if parts in dirs:
             return dirs[parts]
-        parent = get_dir(parts[:-1])
-        name = parts[-1]
-        check_name(name)
-        _, raws = writer._dir_raw(parent)
-        raw = writer._find(raws, name)
-        if raw is None:
-            addr = writer.make_dir(parent, name)
-        elif raw[25] & 0x08:
-            addr = int.from_bytes(raw[22:25], 'little')
-        else:
-            raise ADFSError('"%s" is a file on the disc, but a directory in the archive.' % name)
-        dirs[parts] = addr
-        return addr
+        parent, pwhere = get_dir(parts[:-1])
+        name, original = parts[-1]
+        if names:
+            name = names.fit(parent, pwhere, name, original)
+        addr = writer.subdir(parent, name, 'a directory in the archive')
+        dirs[parts] = (addr, pwhere + '.' + name if pwhere else name)
+        return dirs[parts]
 
     with zipfile.ZipFile(zip_path) as zf:
         for info in zf.infolist():
@@ -681,29 +838,32 @@ def import_zip(writer, dir_addr, zip_path, prefix='', replace=False, errors=None
                     continue
                 ro = _zip_riscos(info)
                 when = datetime.datetime(*info.date_time).timestamp() if info.date_time[0] >= 1980 else None
-                names = []
+                parts = []
                 for i, comp in enumerate(comps):
                     last = i == len(comps) - 1
                     if ro is not None or not last or is_dir:
-                        names.append(comp.replace('.', '/') if ro is not None
-                                     else from_host_name(comp, True)[0])
+                        parts.append((comp.replace('.', '/') if ro is not None
+                                      else from_host_name(comp, True)[0], comp))
                     else:
                         leaf, load, exe = from_host_name(comp, False, when)
-                        names.append(leaf)
+                        parts.append((leaf, comp))
                 if is_dir:
-                    get_dir(tuple(names))
+                    get_dir(tuple(parts))
                     continue
-                parent = get_dir(tuple(names[:-1]))
+                parent, pwhere = get_dir(tuple(parts[:-1]))
                 if ro is not None:
                     load, exe, attr = ro
                 else:
                     attr = 0x03
+                leaf = parts[-1][0]
+                if names:
+                    leaf = names.fit(parent, pwhere, leaf, parts[-1][1])
                 data = zf.read(info)
-                writer.add_file(parent, names[-1], data, load, exe, attr, replace)
+                writer.add_file(parent, leaf, data, load, exe, attr, replace)
                 files += 1
                 total += len(data)
                 if progress:
-                    progress(names[-1])
+                    progress(leaf)
             except (ADFSError, OSError, zipfile.BadZipFile, NotImplementedError) as err:
                 if errors is None:
                     raise

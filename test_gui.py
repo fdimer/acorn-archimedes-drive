@@ -133,11 +133,34 @@ ok(got == {'docs': 0xFFD, 'docs.readme/txt': 0xFFF, 'docs.Prog': 0xFFB, 'top/dat
 # a PC name too long for RISC OS: ArcDrive asks for another, keeps the type from the ending
 open('/tmp/t/gin/spark_s.bin', 'wb').write(b'abc'); open('/tmp/t/gin/toolongname,ff8', 'wb').write(b'xyz')
 answers[:] = [('askopenfilenames', ('/tmp/t/gin/spark_s.bin', '/tmp/t/gin/toolongname,ff8', '/tmp/t/gin/hello.txt')),
+              ('askyesnocancel', False),
               ('askstring', 'also much too long'), ('askstring', 'SparkFS,ff8'), ('askstring', None)]
 app.tree.sel = []; app.add_files()
 got = {e.name: e.filetype for e in app.disc.root_dir()}
 ok(answers == [] and got.get('SparkFS') == 0xFF8 and got.get('hello/txt') == 0xFFF and 'toolongnam' not in got
    and app.disc.check() == [], 'too-long name: asks again until it fits and takes a type, Cancel leaves that file out, the rest are added')
+# the same files with "shorten automatically": numbered names, and a list of the originals
+import zipfile as _zf
+answers[:] = [('askstring', 'Auto')]; app.tree.sel = []; app.new_dir()
+answers[:] = [('askopenfilenames', ('/tmp/t/gin/spark_s.bin', '/tmp/t/gin/toolongname,ff8', '/tmp/t/gin/hello.txt')),
+              ('askyesnocancel', True)]
+app.tree.sel = [app.tree.find('Auto')]; app.add_files()
+auto = {e.name: e for e in app.disc.lookup('Auto')[0]}
+log = app.disc.read_file(auto['LongNames']).decode('latin-1') if 'LongNames' in auto else ''
+ok(answers == [] and set(auto) == {'t_1', 's_1', 'hello/txt', 'LongNames'}
+   and auto['t_1'].filetype == 0xFF8 and 't_1\ttoolongname,ff8' in log and 's_1\tspark_s.bin' in log and app.disc.check() == [],
+   'shorten automatically: toolongname,ff8 becomes t_1 with its type kept, spark_s.bin becomes s_1, and LongNames lists the originals')
+# a folder holding a zip archive: offered, and unpacked into a directory of its own
+os.makedirs('/tmp/t/gexp/sub', exist_ok=True)
+with _zf.ZipFile('/tmp/t/gexp/sub/Archive.zip', 'w') as z:
+    z.writestr('readme.txt', 'in the zip'); z.writestr('a very long file name.txt', 'long')
+open('/tmp/t/gexp/plain.txt', 'w').write('plain')
+answers[:] = [('askdirectory', '/tmp/t/gexp'), ('askyesnocancel', True), ('askyesnocancel', True)]
+app.tree.sel = [app.tree.find('Auto')]; app.add_folder()
+inz = {e.name: e for e in app.disc.lookup('Auto.gexp.sub.Archive')[0]}
+ok(answers == [] and set(inz) == {'readme/txt', 'a_1'} and app.disc.read_file(inz['readme/txt']) == b'in the zip'
+   and 'gexp.sub.Archive.a_1\ta very long file name.txt' in app.disc.read_file({e.name: e for e in app.disc.lookup('Auto')[0]}['LongNames']).decode('latin-1')
+   and app.disc.check() == [], 'a zip inside a folder is offered and unpacked into its own directory, long names inside it numbered and listed')
 # the destination line, and choosing the top level again
 app.tree.sel = [app.tree.find('docs')]; app.show_target()
 inside = app.where.get()
