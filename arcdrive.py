@@ -28,6 +28,7 @@ FILETYPES = {0xFFF: 'Text', 0xFFB: 'BASIC', 0xFF8: 'Absolute', 0xFFA: 'Module', 
              0xBBC: 'BBC ROM', 0xFF5: 'PoScript', 0xFF4: 'Printout', 0xFE0: 'Accessory',
              0xA91: 'Zip'}
 HERE = os.path.dirname(os.path.abspath(__file__))
+MIN_PART = 20 * 2**20          # the smallest disc worth formatting
 
 
 def list_drives():
@@ -197,7 +198,23 @@ class App:
             filetypes=[('Disc images', '*.img *.hdf *.adf *.adl *.dd *.bin *.part0'),
                        ('All files', '*.*')])
         if path:
-            self.open(path)
+            self.open(self.which_part(path))
+
+    def which_part(self, path, verb='Open'):
+        """For an image big enough to hold two discs, ask which one is meant."""
+        try:
+            big = not path.endswith('.part0') and os.path.getsize(path) >= adfs.PART2 + MIN_PART
+        except OSError:
+            big = False
+        if not big:
+            return path
+        second = messagebox.askyesnocancel(
+            'ArcDrive', 'This image is bigger than 512 MB, so it can hold two RISC OS discs '
+            '(a card split by the two-partition Watford ROM).\n\n'
+            'Yes = %s the second part (drive :5)\nNo = the first part (drive :4)' % verb.lower())
+        if second is None:
+            return None
+        return path + adfs.PART_SUFFIX if second else path
 
     def pick_drive(self, chosen=None, prompt='Pick the Archimedes drive.'):
         drives = list_drives()
@@ -212,20 +229,31 @@ class App:
         for _, label, _ in drives:
             box.insert('end', label)
         box.pack(padx=8)
+        second = tk.BooleanVar(value=False)
+        if any(size >= adfs.PART2 + MIN_PART for _, _, size in drives):
+            ttk.Checkbutton(win, variable=second, text='Second part of the card (drive :5 with the '
+                            'two-partition Watford ROM)').pack(anchor='w', padx=8, pady=(6, 0))
 
         def go():
             sel = box.curselection()
             if sel:
+                path, label, size = drives[sel[0]]
+                if second.get():
+                    if size < adfs.PART2 + MIN_PART:
+                        messagebox.showerror('ArcDrive', 'That drive is too small to have a second part: '
+                                             'the second part starts 512 MB in.')
+                        return
+                    path, label, size = path + adfs.PART_SUFFIX, label + ', second part', size - adfs.PART2
                 win.destroy()
                 if chosen:
-                    chosen(*drives[sel[0]])
+                    chosen(path, label, size)
                 else:
-                    self.open(drives[sel[0]][0])
+                    self.open(path)
         ttk.Button(win, text='Choose', command=go).pack(pady=8)
         box.bind('<Double-Button-1>', lambda e: go())
 
     def open(self, path):
-        if self.busy:
+        if self.busy or not path:
             return
         try:
             disc = adfs.open_disc(path)
@@ -240,7 +268,7 @@ class App:
         self.disc = disc
         self.path = path
         self.reload_tree()
-        self.root.title('ArcDrive - %s' % disc.name)
+        self.root.title('ArcDrive - %s%s' % (disc.name, ' (second part)' if adfs.split_part(path)[1] else ''))
         self.enable(True)
         self.show_target()
         self.show_space(' '.join(disc.warnings))
@@ -725,14 +753,22 @@ class App:
             title='Image file to format (new or existing)', defaultextension='.img',
             confirmoverwrite=False, filetypes=[('Disc image', '*.img *.hdf')])
         if path:
+            label = os.path.basename(path)
             size = os.path.getsize(path) if os.path.exists(path) else None
-            self.format_target(path, os.path.basename(path), size)
+            if size:
+                path = self.which_part(path, 'Format')
+                if not path:
+                    return
+                if adfs.split_part(path)[1]:
+                    label, size = label + ', second part', size - adfs.PART2
+            self.format_target(path, label, size)
 
     def format_target(self, path, label, size):
         cyl = 16 * 63 * 512
         limit = adfswrite.MAX_DISC // cyl * cyl
         is_drive = adfswrite.drive_number(path) is not None
-        name, spt, heads, default = 'HardDisc4', 63, 16, None
+        real, base = adfs.split_part(path)
+        name, spt, heads, default = ('HardDisc5' if base else 'HardDisc4'), 63, 16, None
         if self.disc and self.path == path:
             self.close_disc()
             self.tree.delete(*self.tree.get_children())
@@ -790,14 +826,14 @@ class App:
             try:
                 if is_drive:
                     release = adfswrite.lock_windows_volumes(adfswrite.drive_number(path))
-                elif not os.path.exists(path) or os.path.getsize(path) < nbytes:
-                    with open(path, 'ab') as f:
-                        f.truncate(nbytes)
+                elif not os.path.exists(real) or os.path.getsize(real) < base + nbytes:
+                    with open(real, 'ab') as f:
+                        f.truncate(base + nbytes)
                 src = adfs.Source(path)
                 try:
                     src.open_for_write()
                     return adfswrite.format_source(
-                        src, nbytes, name, spt=spt, heads=heads,
+                        src, nbytes, name, spt=spt, heads=heads, drive=5 if base else 4,
                         progress=lambda done, total, what: self.progress(
                             'Formatting: %s...' % what, done / total))
                 finally:

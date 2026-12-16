@@ -118,7 +118,27 @@ and a name, then makes you type FORMAT. It uses the same method as the Watford
 IDEForm and Acorn HForm programs: 512-byte sectors, 63 sectors and 16 heads
 (or the geometry of the RISC OS disc already there), an allocation unit of
 512, 1024 or 2048 bytes by size, and at most 512 MB, the limit of RISC OS 3.1.
-There is one RISC OS disc per drive; the Watford interface has no partitions.
+Normally there is one RISC OS disc per drive; the Watford interface has no
+partitions of its own.
+
+### A second disc on a card bigger than 512 MB
+
+If the interface's ROM has been changed to present the rest of a large card as
+another drive (`:5`), ArcDrive can make and use that second disc. It starts
+exactly 512 MB (1,048,576 sectors) into the card. In "Open drive..." and when
+formatting a drive, tick "Second part of the card"; for an image file bigger
+than 512 MB, ArcDrive asks which part you mean. On the command line, add `::2`
+to the path:
+
+```
+python adfs.py info \\.\PhysicalDrive2::2
+python adfs.py check card.img::2
+```
+
+The two discs do not overlap: the first is at most 1040 cylinders, which ends
+just before the 512 MB mark. Do not format the second disc on the Archimedes
+with IDEForm, which would treat it as the whole card. No such ROM is part of
+this project.
 
 For a boot disc, keep a copy of a working !Boot on the PC first: open the old
 disc, select `!Boot` (or a UniBoot folder), and "Copy selected to PC...". Then

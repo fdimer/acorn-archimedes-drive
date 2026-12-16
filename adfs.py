@@ -34,10 +34,25 @@ class ADFSError(Exception):
 
 
 # ------------------------------------------------------------------ sources
+# A card bigger than 512 MB can hold two RISC OS discs when the interface's ROM
+# presents its second half as another drive. The second disc starts exactly
+# 512 MB (1,048,576 sectors) in. A path ending in '::2' means that second part.
+PART2 = 1 << 29
+PART_SUFFIX = '::2'
+
+
+def split_part(path):
+    """('file or drive', byte offset of the RISC OS disc on it)"""
+    if path.endswith(PART_SUFFIX):
+        return path[:-len(PART_SUFFIX)], PART2
+    return path, 0
+
+
 class Source:
     """A disc, read in whole sectors (raw drives on Windows need that)."""
 
     def __init__(self, path):
+        path, self.base = split_part(path)
         self.path = path
         parts = [path]
         if path.endswith('.part0'):
@@ -57,8 +72,13 @@ class Source:
                 size = 0
             self.files.append((pos, size, f))
             pos += size
-        self.size = pos            # 0 for a raw drive: size unknown
-        self.raw = len(parts) == 1 and self.size == 0
+        self.raw = len(parts) == 1 and pos == 0
+        self.size = max(0, pos - self.base)     # 0 for a raw drive: size unknown
+        if not self.raw and self.base and self.size <= 0:
+            for _, _, f in self.files:
+                f.close()
+            raise ADFSError('This image is not big enough to have a second part '
+                            '(that starts 512 MB in).')
 
     def read(self, offset, length):
         if length <= 0:
@@ -80,6 +100,7 @@ class Source:
         return bytes(out[skip:skip + length])
 
     def _read_at(self, pos, want):
+        pos += self.base
         if self.raw:
             f = self.files[0][2]
             f.seek(pos)
@@ -111,7 +132,7 @@ class Source:
         f = self.files[0][2]
         pos = 0
         while pos < len(data):
-            f.seek(offset + pos)
+            f.seek(self.base + offset + pos)
             n = f.write(data[pos:pos + (1 << 20)])
             if not n:
                 raise ADFSError('The drive refused a write at offset 0x%X.' % (offset + pos))

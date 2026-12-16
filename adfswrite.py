@@ -20,7 +20,7 @@ import struct
 import datetime
 import collections
 
-from adfs import ADFSError, SECTOR, NEW_DIR_SIZE, zone_check, dir_check, Entry
+from adfs import ADFSError, SECTOR, NEW_DIR_SIZE, zone_check, dir_check, Entry, split_part
 
 UNDO_MAGIC = b'ARCDRIVE-UNDO-1\n'
 MAX_ENTRIES = 77
@@ -735,6 +735,7 @@ def undo(source, undo_path):
 
 # ---------------------------------------------------------------- Windows drives
 def drive_number(path):
+    path = split_part(path)[0]
     m = re.match(r'^\\\\\.\\PHYSICALDRIVE(\d+)$', path, re.I)
     return int(m.group(1)) if m else None
 

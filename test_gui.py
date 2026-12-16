@@ -35,8 +35,8 @@ class Var:
     def __init__(self, value=''): self.v = value
     def set(self, v): self.v = v
     def get(self): return self.v
-tk.StringVar = Var
-ttk.Frame = ttk.Button = ttk.Label = ttk.Scrollbar = ttk.Progressbar = widget; ttk.Treeview = Tree
+tk.StringVar = tk.BooleanVar = Var
+ttk.Frame = ttk.Button = ttk.Label = ttk.Scrollbar = ttk.Progressbar = ttk.Checkbutton = widget; ttk.Treeview = Tree
 fd = types.ModuleType('fd'); mb = types.ModuleType('mb'); sd = types.ModuleType('sd')
 for n in ('askopenfilename', 'askopenfilenames', 'askdirectory', 'asksaveasfilename'): setattr(fd, n, dialog(n))
 for n in ('askyesno', 'askyesnocancel', 'askokcancel'): setattr(mb, n, dialog(n))
