@@ -138,8 +138,26 @@ python adfs.py check card.img::2
 
 The two discs do not overlap: the first is at most 1040 cylinders, which ends
 just before the 512 MB mark. Do not format the second disc on the Archimedes
-with IDEForm, which would treat it as the whole card. No such ROM is part of
-this project.
+with IDEForm, which would treat it as the whole card.
+
+For the Watford Electronics IDE interface with IDEFS 2.10 there is a way to
+make such a ROM in `watford/two_partitions.py`. It holds only the changes (160
+bytes of new code and three changed instructions), not Watford's ROM: you dump
+your own ROM (a 27C256, 32 KB) and it writes the changed image for you to burn.
+
+```
+python watford/two_partitions.py my_rom_dump.bin
+python watford/two_partitions.py my_rom_dump.bin --64k     (for a 27C512 in the same socket)
+```
+
+It refuses any dump that is not exactly the ROM it was written for. With the
+new ROM fitted, set the card's real shape for drive 4 in IDEForm's drive
+set-up (a 1 GB card here is 2030 cylinders, 16 heads, 63 sectors), or `:5`
+gives "Bad drive"; `*IDEDrives` should then show two drives. The first disc is
+not changed. Tested on one A3000 (RISC OS 3.10) with a 1 GB CompactFlash card:
+both drives read and write, and `*CheckMap` reports both maps good. Keep the
+original ROM chip. No ROM image is part of this project, and the image the
+script writes contains Watford's code, so it is for your own machine only.
 
 For a boot disc, keep a copy of a working !Boot on the PC first: open the old
 disc, select `!Boot` (or a UniBoot folder), and "Copy selected to PC...". Then
